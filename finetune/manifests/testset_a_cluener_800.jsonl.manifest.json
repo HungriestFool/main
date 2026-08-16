@@ -1,9 +1,9 @@
 {
   "file": "testset_a_cluener_800.jsonl",
-  "sha256": "ed9451365b0a069aea8c61c4b8b3a2368414839270015c8815471a58bb27c0cc",
+  "sha256": "ae48f0acbd36e5b0d021bcf78f2a4bbaf4b5ea6228b5fd46af34a03e9d9b1047",
   "n_samples": 800,
-  "created_at": "2026-08-16T08:24:29Z",
-  "generator_commit": "25de51f08ddc20fac3926d60ad49ac2b00d838dc",
+  "created_at": "2026-08-16T08:44:36Z",
+  "generator_commit": "897fc66ce988f09ec0d0f52df2a2f40476372dae",
   "derive_args": "--seed 42 --test-size 800",
   "source_distribution": {
     "cluener2020-dev": 800
