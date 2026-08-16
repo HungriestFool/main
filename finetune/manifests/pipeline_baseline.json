@@ -1,0 +1,323 @@
+{
+  "schema_version": 1,
+  "sha256": "9801eb1ec65b92366632220e81134ba8f3c00a264f2e47c78393782129d1b1cd",
+  "probes": [
+    {
+      "id": "address_overlap",
+      "text": "请寄到北京市海淀区知春路38号。",
+      "candidates": [
+        [
+          "北京市海淀区知春路38号",
+          "ADDRESS",
+          0.91,
+          "pending",
+          true
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          16
+        ]
+      ]
+    },
+    {
+      "id": "bank_card_overlap",
+      "text": "银行卡号：4111 1111 1111 1111。",
+      "candidates": [
+        [
+          "4111 1111 1111 1111",
+          "BANK_CARD",
+          0.97,
+          "pending",
+          true
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          25
+        ]
+      ]
+    },
+    {
+      "id": "boundary_negatives",
+      "text": "边界负例：9138001380007、ZE12345678Q、x@example。",
+      "candidates": [],
+      "routed_ranges": [
+        [
+          0,
+          41
+        ]
+      ]
+    },
+    {
+      "id": "cn_person_location",
+      "text": "我叫王洋，在北京工作。",
+      "candidates": [
+        [
+          "北京",
+          "LOCATION",
+          0.83,
+          "accepted",
+          false
+        ],
+        [
+          "王洋",
+          "PERSON",
+          0.86,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          11
+        ]
+      ]
+    },
+    {
+      "id": "cn_person_org",
+      "text": "采访对象姓名：彭小军，现就读于中国人民大学。",
+      "candidates": [
+        [
+          "中国人民大学",
+          "ORG",
+          0.9,
+          "accepted",
+          false
+        ],
+        [
+          "彭小军",
+          "PERSON",
+          0.86,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          22
+        ]
+      ]
+    },
+    {
+      "id": "custom_keyword",
+      "text": "项目代号是ORION-7，请勿公开。",
+      "candidates": [
+        [
+          "ORION-7",
+          "CUSTOM",
+          1.0,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          18
+        ]
+      ]
+    },
+    {
+      "id": "email",
+      "text": "邮箱：alice.smith+lab@example.co.uk。",
+      "candidates": [
+        [
+          "alice.smith+lab@example.co.uk",
+          "EMAIL",
+          0.99,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          33
+        ]
+      ]
+    },
+    {
+      "id": "english_person_org_location",
+      "text": "Dr. Alice Morgan works at Northbridge Institute in London.",
+      "candidates": [
+        [
+          "Alice Morgan",
+          "PERSON",
+          0.78,
+          "pending",
+          false
+        ],
+        [
+          "London",
+          "LOCATION",
+          0.83,
+          "accepted",
+          false
+        ],
+        [
+          "Northbridge Institute",
+          "ORG",
+          0.88,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          58
+        ]
+      ]
+    },
+    {
+      "id": "id_card",
+      "text": "身份证号：11010519491231002X。",
+      "candidates": [
+        [
+          "11010519491231002X",
+          "ID_CARD",
+          0.995,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          24
+        ]
+      ]
+    },
+    {
+      "id": "landline_phone",
+      "text": "备用电话：020-1234-5678。",
+      "candidates": [
+        [
+          "020-1234-5678",
+          "PHONE",
+          0.94,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          19
+        ]
+      ]
+    },
+    {
+      "id": "mixed_latin",
+      "text": "版本 Alpha Beta 已发布。",
+      "candidates": [
+        [
+          "Alpha Beta",
+          "PERSON",
+          0.78,
+          "pending",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          18
+        ]
+      ]
+    },
+    {
+      "id": "mobile_phone",
+      "text": "联系电话：+86 13800138000。",
+      "candidates": [
+        [
+          "+86 13800138000",
+          "PHONE",
+          0.99,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          21
+        ]
+      ]
+    },
+    {
+      "id": "passport",
+      "text": "护照号：E12345678。",
+      "candidates": [
+        [
+          "E12345678",
+          "PASSPORT",
+          0.94,
+          "accepted",
+          false
+        ]
+      ],
+      "routed_ranges": [
+        [
+          0,
+          14
+        ]
+      ]
+    },
+    {
+      "id": "routing_cap",
+      "text": "电话一。电话二。电话三。电话四。电话五。电话六。电话七。电话八。电话九。",
+      "candidates": [],
+      "routed_ranges": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          12,
+          16
+        ],
+        [
+          16,
+          20
+        ],
+        [
+          20,
+          24
+        ],
+        [
+          24,
+          28
+        ],
+        [
+          28,
+          32
+        ]
+      ]
+    },
+    {
+      "id": "routing_fallback",
+      "text": "今天晴朗，适合散步。",
+      "candidates": [],
+      "routed_ranges": [
+        [
+          0,
+          10
+        ]
+      ]
+    }
+  ]
+}

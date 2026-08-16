@@ -160,6 +160,7 @@ cd backend && python -m pytest -q   # 基线：32 passed
 ```bash
 python finetune/scripts/repro_known_issues.py       # 对照 docs/已知问题实测.md
 python finetune/scripts/measure_routing_recall.py   # 对照 docs/路由召回率实测.md
+python finetune/scripts/check_pipeline_compat.py    # 对照 manifests/pipeline_baseline.json
 ```
 
 ## 目录约定

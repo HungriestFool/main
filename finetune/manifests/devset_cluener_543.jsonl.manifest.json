@@ -4,6 +4,9 @@
   "n_samples": 543,
   "created_at": "2026-08-16T08:44:36Z",
   "generator_commit": "897fc66ce988f09ec0d0f52df2a2f40476372dae",
+  "frozen": false,
+  "frozen_at": "2026-08-16T09:10:03Z",
+  "note": "冻结后不得修改，也不得用于调提示词；迭代用 devset_cluener_543",
   "derive_args": "--seed 42 --test-size 800",
   "source_distribution": {
     "cluener2020-dev": 543
