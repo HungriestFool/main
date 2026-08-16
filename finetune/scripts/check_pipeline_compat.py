@@ -4,6 +4,19 @@ The baseline is intentionally small and deterministic.  It fingerprints the
 observable rule + NER-LITE merge result and routed intervals without including
 random span ids or timing fields.
 
+【两个阈值】
+settings.ner_threshold = 0.70 (config.py) —— NER 输出低于此分直接丢弃
+0.82 —— 硬编码在 recognizers.py:61，accepted/pending 的分界
+后者决定哪些 span 会作为候选进入大模型（verify_with_llm 只取 pending 或 conflict），
+是本层输入分布最关键的数字。它不在 config 里，改动不会体现在配置 diff 上，
+本探针通过记录每个 span 的 status 间接覆盖。
+
+【已知边界】
+基线在 ner_enabled=False 下采集。阶段 3 开启真实 NER 后探针必然报不一致，
+那是预期行为，需要重新采集基线。
+探针覆盖 NER 的配置（模型名/开关/阈值），不覆盖 NER 模型本身的行为——
+加载 xlm-roberta 会让秒级探针变成分钟级，不划算。
+
 Usage:
     python finetune/scripts/check_pipeline_compat.py
     python finetune/scripts/check_pipeline_compat.py --baseline <path>
