@@ -1,6 +1,31 @@
 {
-  "schema_version": 1,
-  "sha256": "9801eb1ec65b92366632220e81134ba8f3c00a264f2e47c78393782129d1b1cd",
+  "schema_version": 2,
+  "sha256": "e6407fb6e18caaed01db2cd32767c1cdf32bb237122582b4bae4192184bf491a",
+  "upstream_identity": {
+    "ner_model": "Davlan/xlm-roberta-base-ner-hrl",
+    "ner_enabled": false,
+    "ner_score_threshold": 0.7,
+    "ner_score_threshold_source": "ner_threshold",
+    "fallback_trace_status": "done",
+    "fallback_trace_detail": [
+      "中文、英文与混合实体识别降级层"
+    ]
+  },
+  "pattern_coverage": {
+    "EMAIL_PATTERN": 1,
+    "PHONE_MOBILE_PATTERN": 1,
+    "PHONE_INTL_OR_LANDLINE_PATTERN": 2,
+    "ID_CARD_PATTERN": 1,
+    "PASSPORT_PATTERN": 1,
+    "BANK_CARD_PATTERN": 1,
+    "CN_ORG_CONTEXT_PATTERN": 1,
+    "CN_ORG_PATTERN": 1,
+    "EN_ORG_PATTERN": 1,
+    "ADDRESS_PATTERN": 1,
+    "LOCATION_PATTERN": 4,
+    "CN_PERSON_PATTERN": 2,
+    "EN_PERSON_PATTERN": 2
+  },
   "probes": [
     {
       "id": "address_overlap",
@@ -143,7 +168,7 @@
     },
     {
       "id": "english_person_org_location",
-      "text": "Dr. Alice Morgan works at Northbridge Institute in London.",
+      "text": "Dr. Alice Morgan works at Northbridge University in London.",
       "candidates": [
         [
           "Alice Morgan",
@@ -160,7 +185,7 @@
           false
         ],
         [
-          "Northbridge Institute",
+          "Northbridge University",
           "ORG",
           0.88,
           "accepted",
@@ -170,7 +195,7 @@
       "routed_ranges": [
         [
           0,
-          58
+          59
         ]
       ]
     },
@@ -214,13 +239,20 @@
     },
     {
       "id": "mixed_latin",
-      "text": "版本 Alpha Beta 已发布。",
+      "text": "清华大学发布 Alpha Beta。",
       "candidates": [
         [
           "Alpha Beta",
           "PERSON",
           0.78,
           "pending",
+          false
+        ],
+        [
+          "清华大学",
+          "ORG",
+          0.88,
+          "accepted",
           false
         ]
       ],

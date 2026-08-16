@@ -7,6 +7,16 @@ random span ids or timing fields.
 Usage:
     python finetune/scripts/check_pipeline_compat.py
     python finetune/scripts/check_pipeline_compat.py --baseline <path>
+    python finetune/scripts/check_pipeline_compat.py --update-baseline
+
+标准上游故障注入验证（backend 改动只允许临时存在，绝不能提交）：
+    1. 先运行本脚本，确认当前基线通过。
+    2. 临时把 backend/app/recognizers.py 中 ADDRESS_PATTERN 的分数
+       从 0.91 改为 0.90。
+    3. 再运行本脚本，必须退出码为 1，且 address_overlap 的 diff 显示
+       ADDRESS span 分数变化。
+    4. 运行 git checkout -- backend/app/recognizers.py 还原。
+    5. 用 git status --short -- backend/ 确认无残留，再运行本脚本，必须通过。
 """
 
 import argparse
@@ -22,6 +32,8 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
+from app import recognizers as recognizers_module  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.llm_adapter import routed_context  # noqa: E402
 from app.recognizers import (  # noqa: E402
     detect_lite_ner_spans,
@@ -31,8 +43,39 @@ from app.recognizers import (  # noqa: E402
 from app.schemas import EntityType, Strategy  # noqa: E402
 
 DEFAULT_BASELINE = REPO_ROOT / "finetune" / "manifests" / "pipeline_baseline.json"
-BASELINE_SCHEMA_VERSION = 1
+BASELINE_SCHEMA_VERSION = 2
 ROUTED_LINE_PATTERN = re.compile(r"\[(\d+):(\d+)\] (.*)", re.S)
+
+RULE_PATTERN_NAMES = (
+    "EMAIL_PATTERN",
+    "PHONE_MOBILE_PATTERN",
+    "PHONE_INTL_OR_LANDLINE_PATTERN",
+    "ID_CARD_PATTERN",
+    "PASSPORT_PATTERN",
+    "BANK_CARD_PATTERN",
+)
+
+# group/type 与 detect_lite_ner_spans 的真实输出做交叉断言；上游改动不会静默绕过。
+LITE_PATTERN_SPECS = (
+    (
+        "CN_ORG_CONTEXT_PATTERN",
+        recognizers_module.CN_ORG_CONTEXT_PATTERN,
+        EntityType.ORG,
+        1,
+    ),
+    ("CN_ORG_PATTERN", recognizers_module.CN_ORG_PATTERN, EntityType.ORG, 1),
+    ("EN_ORG_PATTERN", recognizers_module.EN_ORG_PATTERN, EntityType.ORG, 1),
+    ("ADDRESS_PATTERN", recognizers_module.ADDRESS_PATTERN, EntityType.ADDRESS, 0),
+    (
+        "LOCATION_PATTERN",
+        recognizers_module.LOCATION_PATTERN,
+        EntityType.LOCATION,
+        0,
+    ),
+    ("CN_PERSON_PATTERN", recognizers_module.CN_PERSON_PATTERN, EntityType.PERSON, 1),
+    ("EN_PERSON_PATTERN", recognizers_module.EN_PERSON_PATTERN, EntityType.PERSON, 1),
+)
+PATTERN_NAMES = RULE_PATTERN_NAMES + tuple(item[0] for item in LITE_PATTERN_SPECS)
 
 CUSTOM_RULES = [
     {
@@ -62,10 +105,10 @@ PROBES = [
     {"id": "passport", "text": "护照号：E12345678。"},
     {
         "id": "english_person_org_location",
-        "text": "Dr. Alice Morgan works at Northbridge Institute in London.",
+        "text": "Dr. Alice Morgan works at Northbridge University in London.",
     },
     {"id": "custom_keyword", "text": "项目代号是ORION-7，请勿公开。"},
-    {"id": "mixed_latin", "text": "版本 Alpha Beta 已发布。"},
+    {"id": "mixed_latin", "text": "清华大学发布 Alpha Beta。"},
     {"id": "routing_fallback", "text": "今天晴朗，适合散步。"},
     {
         "id": "routing_cap",
@@ -83,11 +126,146 @@ def parse_args() -> argparse.Namespace:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
+    parser.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="显式接受当前结果并覆盖基线；普通不一致绝不自动更新",
+    )
     return parser.parse_args()
 
 
 def _normalize_score(score: float | None) -> float | None:
     return None if score is None else round(score, 6)
+
+
+def _span_signature(span: Any) -> tuple[int, int, str, str]:
+    return span.start, span.end, span.text, span.entity_type.value
+
+
+def _lite_matches(text: str) -> tuple[Counter[str], Counter[tuple[int, int, str, str]]]:
+    coverage: Counter[str] = Counter()
+    expected: Counter[tuple[int, int, str, str]] = Counter()
+    for name, regex, entity_type, group in LITE_PATTERN_SPECS:
+        for match in regex.finditer(text):
+            value = match.group(group)
+            if regex is recognizers_module.CN_ORG_PATTERN and any(
+                marker in value
+                for marker in (
+                    "就读于",
+                    "任职于",
+                    "来自",
+                    "工作于",
+                    "毕业于",
+                    "供职于",
+                    "隶属于",
+                )
+            ):
+                continue
+            if (
+                entity_type == EntityType.PERSON
+                and regex is recognizers_module.EN_PERSON_PATTERN
+                and value.casefold().endswith(
+                    (
+                        " university",
+                        " college",
+                        " hospital",
+                        " institute",
+                        " company",
+                        " corporation",
+                    )
+                )
+            ):
+                continue
+            start, end = match.span(group)
+            coverage[name] += 1
+            expected[(start, end, value, entity_type.value)] += 1
+    return coverage, expected
+
+
+def _measure_pattern_coverage() -> dict[str, int]:
+    patterns = recognizers_module.PATTERNS
+    assert len(patterns) == len(RULE_PATTERN_NAMES), (
+        "结构化 pattern 清单变化，需要登记探针名: "
+        f"actual={len(patterns)} registered={len(RULE_PATTERN_NAMES)}"
+    )
+    actual_named = {
+        name
+        for name, value in vars(recognizers_module).items()
+        if name.endswith("_PATTERN") and isinstance(value, re.Pattern)
+    }
+    registered_named = {item[0] for item in LITE_PATTERN_SPECS}
+    assert actual_named == registered_named, (
+        "NER-LITE 命名 pattern 清单变化，需要登记覆盖规则: "
+        f"actual={sorted(actual_named)} registered={sorted(registered_named)}"
+    )
+
+    coverage: Counter[str] = Counter()
+    enabled_types = set(EntityType)
+    for probe in PROBES:
+        text = probe["text"]
+        expected_rule: Counter[tuple[int, int, str, str]] = Counter()
+        for name, spec in zip(RULE_PATTERN_NAMES, patterns, strict=True):
+            for match in spec.regex.finditer(text):
+                raw = match.group(0)
+                if spec.validator and not spec.validator(raw):
+                    continue
+                coverage[name] += 1
+                expected_rule[
+                    (match.start(), match.end(), raw, spec.entity_type.value)
+                ] += 1
+        actual_rule_spans, _ = detect_rule_spans(
+            text,
+            Strategy.MASK,
+            custom_rules=None,
+            enabled_types=enabled_types,
+        )
+        actual_rule = Counter(_span_signature(span) for span in actual_rule_spans)
+        assert expected_rule == actual_rule, (
+            f"结构化 pattern 归因与真实输出不一致: id={probe['id']} "
+            f"expected={expected_rule} actual={actual_rule}"
+        )
+
+        lite_coverage, expected_lite = _lite_matches(text)
+        coverage.update(lite_coverage)
+        actual_lite_spans, _ = detect_lite_ner_spans(
+            text,
+            Strategy.MASK,
+            enabled_types=enabled_types,
+            language="auto",
+        )
+        actual_lite = Counter(_span_signature(span) for span in actual_lite_spans)
+        assert expected_lite == actual_lite, (
+            f"NER-LITE pattern 归因与真实输出不一致: id={probe['id']} "
+            f"expected={expected_lite} actual={actual_lite}"
+        )
+
+    ordered = {name: coverage[name] for name in PATTERN_NAMES}
+    for name, count in ordered.items():
+        assert count >= 1, f"命名 pattern 未被探针覆盖: pattern={name} count={count}"
+    return ordered
+
+
+def _ner_adapter_identity(lite_details: list[str]) -> dict[str, Any]:
+    # pipeline 在真实适配器 skipped 时对外暴露 lite_trace，这就是秒级降级层标识。
+    if hasattr(settings, "ner_score_threshold"):
+        threshold_source = "ner_score_threshold"
+    else:
+        threshold_source = "ner_threshold"
+        assert hasattr(settings, threshold_source), (
+            "后端没有 NER 分数阈值配置: "
+            f"available={sorted(name for name in dir(settings) if name.startswith('ner_'))}"
+        )
+    threshold = getattr(settings, threshold_source)
+    fallback_details = sorted(set(lite_details))
+    assert fallback_details, f"NER 降级层 trace.detail 为空: details={lite_details}"
+    return {
+        "ner_model": settings.ner_model,
+        "ner_enabled": settings.ner_enabled,
+        "ner_score_threshold": threshold,
+        "ner_score_threshold_source": threshold_source,
+        "fallback_trace_status": "done",
+        "fallback_trace_detail": fallback_details,
+    }
 
 
 def _parse_routed_ranges(text: str) -> list[list[int]]:
@@ -176,7 +354,7 @@ def _run_probe(probe: dict[str, str]) -> tuple[dict[str, Any], str, str]:
     return result, rule_trace.detail, lite_trace.detail
 
 
-def build_snapshot() -> tuple[dict[str, Any], list[str], list[str]]:
+def build_snapshot() -> tuple[dict[str, Any], list[str]]:
     probe_results = []
     rule_details = []
     lite_details = []
@@ -190,10 +368,15 @@ def build_snapshot() -> tuple[dict[str, Any], list[str], list[str]]:
         rule_details.append(rule_detail)
         lite_details.append(lite_detail)
     probe_results.sort(key=lambda item: item["id"])
+    pattern_coverage = _measure_pattern_coverage()
     return (
-        {"schema_version": BASELINE_SCHEMA_VERSION, "probes": probe_results},
+        {
+            "schema_version": BASELINE_SCHEMA_VERSION,
+            "upstream_identity": _ner_adapter_identity(lite_details),
+            "pattern_coverage": pattern_coverage,
+            "probes": probe_results,
+        },
         rule_details,
-        lite_details,
     )
 
 
@@ -216,7 +399,7 @@ def _ordered_counts(values: list[str]) -> dict[str, int]:
 
 
 def _print_statistics(
-    snapshot: dict[str, Any], sha256: str, rule_details: list[str], lite_details: list[str]
+    snapshot: dict[str, Any], sha256: str, rule_details: list[str]
 ) -> None:
     probes = snapshot["probes"]
     candidates = [candidate for probe in probes for candidate in probe["candidates"]]
@@ -227,6 +410,7 @@ def _print_statistics(
     )
     empty = sum(not probe["candidates"] for probe in probes)
     routed_count = sum(len(probe["routed_ranges"]) for probe in probes)
+    upstream_identity = snapshot["upstream_identity"]
     print(f"探针数: {len(probes)}")
     print(f"候选总数: {len(candidates)}")
     print(f"空候选探针: {empty}/{len(probes)}")
@@ -234,10 +418,26 @@ def _print_statistics(
     print(f"按 status: {statuses}")
     print(f"按 conflict: {conflicts}")
     print(f"路由区间总数: {routed_count}")
+    print("pattern 命中数:")
+    for name, count in snapshot["pattern_coverage"].items():
+        print(f"  {name}: {count}")
+    print(f"settings.ner_model: {upstream_identity['ner_model']}")
+    print(f"settings.ner_enabled: {upstream_identity['ner_enabled']}")
+    print(
+        "settings.ner_score_threshold: "
+        f"{upstream_identity['ner_score_threshold']} "
+        f"(source={upstream_identity['ner_score_threshold_source']})"
+    )
     print("rule trace.status: done")
     print(f"rule trace.detail: {sorted(set(rule_details))}")
-    print("NER-LITE trace.status: done")
-    print(f"NER-LITE trace.detail: {sorted(set(lite_details))}")
+    print(
+        "NER-LITE trace.status: "
+        f"{upstream_identity['fallback_trace_status']}"
+    )
+    print(
+        "NER-LITE trace.detail: "
+        f"{upstream_identity['fallback_trace_detail']}"
+    )
     print(f"pipeline sha256: {sha256}")
 
 
@@ -257,6 +457,8 @@ def _write_baseline(path: Path, snapshot: dict[str, Any], sha256: str) -> None:
     baseline = {
         "schema_version": snapshot["schema_version"],
         "sha256": sha256,
+        "upstream_identity": snapshot["upstream_identity"],
+        "pattern_coverage": snapshot["pattern_coverage"],
         "probes": snapshot["probes"],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -273,12 +475,27 @@ def _load_baseline(path: Path) -> tuple[dict[str, Any], str]:
     )
     probes = baseline.get("probes")
     assert isinstance(probes, list), f"基线 probes 必须是列表: actual={type(probes).__name__}"
+    upstream_identity = baseline.get("upstream_identity")
+    assert isinstance(upstream_identity, dict), (
+        "基线 upstream_identity 必须是对象: "
+        f"actual={type(upstream_identity).__name__}"
+    )
+    pattern_coverage = baseline.get("pattern_coverage")
+    assert isinstance(pattern_coverage, dict), (
+        "基线 pattern_coverage 必须是对象: "
+        f"actual={type(pattern_coverage).__name__}"
+    )
     probe_ids = [probe.get("id") for probe in probes if isinstance(probe, dict)]
     assert len(probe_ids) == len(probes), (
         f"基线 probe 项必须是对象: valid={len(probe_ids)} total={len(probes)}"
     )
     assert len(probe_ids) == len(set(probe_ids)), f"基线 probe id 重复: ids={probe_ids}"
-    snapshot = {"schema_version": baseline["schema_version"], "probes": probes}
+    snapshot = {
+        "schema_version": baseline["schema_version"],
+        "upstream_identity": upstream_identity,
+        "pattern_coverage": pattern_coverage,
+        "probes": probes,
+    }
     stored_sha256 = baseline.get("sha256")
     actual_sha256 = _snapshot_sha256(snapshot)
     assert stored_sha256 == actual_sha256, (
@@ -287,9 +504,36 @@ def _load_baseline(path: Path) -> tuple[dict[str, Any], str]:
     return snapshot, stored_sha256
 
 
-def _print_probe_diffs(
+def _print_json_diff(label: str, expected: Any, actual: Any) -> None:
+    expected_lines = json.dumps(
+        expected, ensure_ascii=False, indent=2, sort_keys=True
+    ).splitlines()
+    actual_lines = json.dumps(
+        actual, ensure_ascii=False, indent=2, sort_keys=True
+    ).splitlines()
+    for line in difflib.unified_diff(
+        expected_lines,
+        actual_lines,
+        fromfile=f"baseline/{label}",
+        tofile=f"current/{label}",
+        lineterm="",
+    ):
+        print(line)
+
+
+def _print_snapshot_diffs(
     baseline_snapshot: dict[str, Any], current_snapshot: dict[str, Any]
 ) -> None:
+    changed_metadata = 0
+    for field in ("upstream_identity", "pattern_coverage"):
+        expected = baseline_snapshot[field]
+        actual = current_snapshot[field]
+        if expected == actual:
+            continue
+        changed_metadata += 1
+        print(f"\n[元数据 diff] {field}")
+        _print_json_diff(field, expected, actual)
+
     baseline_probes = {probe["id"]: probe for probe in baseline_snapshot["probes"]}
     current_probes = {probe["id"]: probe for probe in current_snapshot["probes"]}
     ordered_ids = [probe["id"] for probe in baseline_snapshot["probes"]]
@@ -305,30 +549,25 @@ def _print_probe_diffs(
         if expected == actual:
             continue
         changed += 1
-        expected_lines = json.dumps(
-            expected, ensure_ascii=False, indent=2, sort_keys=True
-        ).splitlines()
-        actual_lines = json.dumps(
-            actual, ensure_ascii=False, indent=2, sort_keys=True
-        ).splitlines()
         print(f"\n[探针 diff] {probe_id}")
-        for line in difflib.unified_diff(
-            expected_lines,
-            actual_lines,
-            fromfile=f"baseline/{probe_id}",
-            tofile=f"current/{probe_id}",
-            lineterm="",
-        ):
-            print(line)
-    print(f"\n不一致探针数: {changed}")
+        _print_json_diff(probe_id, expected, actual)
+    print(f"\n不一致元数据数: {changed_metadata}")
+    print(f"不一致探针数: {changed}")
 
 
 def main() -> int:
     args = parse_args()
     baseline_path = args.baseline.resolve()
-    snapshot, rule_details, lite_details = build_snapshot()
+    snapshot, rule_details = build_snapshot()
     current_sha256 = _snapshot_sha256(snapshot)
-    _print_statistics(snapshot, current_sha256, rule_details, lite_details)
+    _print_statistics(snapshot, current_sha256, rule_details)
+
+    if args.update_baseline:
+        _assert_all_entity_types(snapshot)
+        _write_baseline(baseline_path, snapshot, current_sha256)
+        print(f"已显式更新基线: {baseline_path}")
+        print("基线状态: updated")
+        return 0
 
     if not baseline_path.exists():
         _assert_all_entity_types(snapshot)
@@ -350,7 +589,7 @@ def main() -> int:
             f"current={current_sha256}",
             file=sys.stderr,
         )
-        _print_probe_diffs(baseline_snapshot, snapshot)
+        _print_snapshot_diffs(baseline_snapshot, snapshot)
         print("基线状态: mismatch")
         return 1
 
