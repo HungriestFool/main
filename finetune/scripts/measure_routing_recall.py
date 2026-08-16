@@ -45,7 +45,10 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--doc-sizes", type=int, nargs="+", default=[1, 5, 10, 15, 20, 25],
-                   help="每篇文档拼接多少条 CLUENER 样本")
+                   help="召回率随长度变化的扫描列表")
+    p.add_argument("--analysis-size", type=int, default=20,
+                   help="深度分析（按类型、分支归因、规则对照）使用的文档长度。"
+                        "与 --doc-sizes 解耦：扫描列表怎么改都不影响这几张表。")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out", type=Path, default=REPO_ROOT / "finetune" / "data" / "interim")
     return p.parse_args()
@@ -270,6 +273,8 @@ def compare_rules(docs: list[dict], cap: int) -> dict:
 
 def main(args):
     args.out.mkdir(parents=True, exist_ok=True)
+    print(f"生效参数: --doc-sizes {' '.join(map(str, args.doc_sizes))} "
+          f"--analysis-size {args.analysis_size} --seed {args.seed}")
     samples = load_samples(ensure_cluener())
     print(f"CLUENER dev 样本数: {len(samples)}")
     print(f"实体总数: {sum(len(s['entities']) for s in samples)}")
@@ -296,19 +301,23 @@ def main(args):
                          **{k: st[k] for k in sorted(st)}}
         print(f"{size:<10}{len(docs):<8}{total:<9}{st['visible']:<8}{recall:<9.1%}"
               f"{st['visible_fallback']:<9}{st['missed_no_keyword']:<13}{st['missed_truncated']:<12}")
-        last = res
 
-    print(f"\n【风险句占比】最长文档下，平均每篇只有 {last['mean_risky_ratio']:.1%} 的句子被判为风险句")
+    # 深度分析单独建一批文档。早先的版本复用了扫描列表的最后一档，
+    # 导致改 --doc-sizes 会静默改掉下面几张表的口径，而表里不写自己用了多少句。
+    rng = random.Random(args.seed)
+    focus = build_documents(samples, args.analysis_size, rng)
+    last = evaluate(focus)
+
+    print(f"\n── 以下各表口径：每篇 {args.analysis_size} 句、{len(focus)} 篇文档 ──")
+    print(f"【风险句占比】平均每篇只有 {last['mean_risky_ratio']:.1%} 的句子被判为风险句")
     print(f"【入选分支归因】{dict(last['branch'])}")
-    print("\n【按实体类型的路由召回率】（最长文档配置）")
+    print("\n【按实体类型的路由召回率】")
     for label, c in sorted(last["per_label"].items(), key=lambda kv: -kv[1]["total"]):
         print(f"  {label:<14} {c['visible']:>4}/{c['total']:<5} = {c['visible']/c['total']:.1%}")
 
-    rng = random.Random(args.seed)
-    longest = build_documents(samples, max(args.doc_sizes), rng)
-    comp = compare_rules(longest, settings.llm_max_routed_sentences)
+    comp = compare_rules(focus, settings.llm_max_routed_sentences)
     baseline_chars = comp["R0 现状(关键词 OR 中英混排, 前8句)"]["chars"]
-    print(f"\n【选句规则对照】每篇 {max(args.doc_sizes)} 句，{len(longest)} 篇文档")
+    print(f"\n【选句规则对照】每篇 {args.analysis_size} 句，{len(focus)} 篇文档")
     print(f"{'规则':<36}{'路由召回率':<12}{'平均上下文字数':<16}{'相对现状':<10}")
     print("-" * 76)
     for name, v in comp.items():
@@ -316,8 +325,10 @@ def main(args):
               f"{v['chars'] / baseline_chars:<10.2f}x")
 
     out_file = args.out / "routing_recall.json"
-    results["_per_label_longest"] = {k: dict(v) for k, v in last["per_label"].items()}
-    results["_branch_longest"] = dict(last["branch"])
+    results["_args"] = {"doc_sizes": args.doc_sizes, "analysis_size": args.analysis_size,
+                        "seed": args.seed}
+    results["_per_label"] = {k: dict(v) for k, v in last["per_label"].items()}
+    results["_branch"] = dict(last["branch"])
     results["_rule_comparison"] = {k: {kk: round(vv, 4) for kk, vv in v.items()}
                                    for k, v in comp.items()}
     out_file.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
