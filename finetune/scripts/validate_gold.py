@@ -40,6 +40,7 @@ FORBIDDEN_FIELDS = {"context", "candidates"}
 SENTENCE_PATTERN = re.compile(r".*?(?:[。！？!?\n]|$)", re.S)
 HAN_PATTERN = re.compile(r"[\u4e00-\u9fff]")
 LATIN_PATTERN = re.compile(r"[A-Za-z]")
+LATIN_SEQUENCE_PATTERN = re.compile(r"[A-Za-z]{2,}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,7 +69,17 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def detect_lang(text: str) -> str | None:
-    """按实际字符构成判断语种；纯数字/标点文本没有足够证据。"""
+    """两个以上拉丁词才把含中文文本视为中英混合。"""
+    has_han = HAN_PATTERN.search(text) is not None
+    has_latin = LATIN_PATTERN.search(text) is not None
+    if not has_han:
+        return "en" if has_latin else None
+    latin_sequences = LATIN_SEQUENCE_PATTERN.findall(text)
+    return "zh-en" if len(latin_sequences) >= 2 else "zh"
+
+
+def detect_legacy_lang(text: str) -> str | None:
+    """保留旧判据，只用于构建脚本打印口径迁移前后的分布。"""
     has_han = HAN_PATTERN.search(text) is not None
     has_latin = LATIN_PATTERN.search(text) is not None
     if has_han and has_latin:
@@ -173,7 +184,7 @@ def _validate_record(record: dict[str, Any], index: int) -> None:
             all_ranges.append((start, end, collection, span_index, surface))
 
             if collection == "entities":
-                for field in ("label", "certainty", "implicit"):
+                for field in ("label", "certainty", "implicit", "keyword_context"):
                     assert field in span, (
                         f"entity 缺字段: id={record_id} index={span_index} "
                         f"field={field} actual={sorted(span)}"
@@ -190,18 +201,22 @@ def _validate_record(record: dict[str, Any], index: int) -> None:
                     f"implicit 必须是 bool: id={record_id} index={span_index} "
                     f"implicit={span['implicit']!r}"
                 )
+                assert type(span["keyword_context"]) is bool, (
+                    f"keyword_context 必须是 bool: id={record_id} index={span_index} "
+                    f"keyword_context={span['keyword_context']!r}"
+                )
                 sentence = sentence_for_span(text, start, end)
                 risk_match = RISK_PATTERN.search(sentence)
-                if span["implicit"]:
-                    assert risk_match is None, (
-                        f"implicit=true 所在句命中 RISK_PATTERN: id={record_id} "
-                        f"index={span_index} match={risk_match.group()!r} sentence={sentence!r}"
-                    )
+                expected_keyword_context = risk_match is not None
+                assert span["keyword_context"] == expected_keyword_context, (
+                    f"keyword_context 派生错误: id={record_id} index={span_index} "
+                    f"actual={span['keyword_context']} expected={expected_keyword_context} "
+                    f"sentence={sentence!r}"
+                )
                 if record["source"] == "cluener2020-dev":
-                    expected_implicit = risk_match is None
-                    assert span["implicit"] == expected_implicit, (
-                        f"CLUENER implicit 派生错误: id={record_id} index={span_index} "
-                        f"actual={span['implicit']} expected={expected_implicit} sentence={sentence!r}"
+                    assert span["implicit"] is False, (
+                        f"CLUENER 命名实体的 implicit 必须为 false: id={record_id} "
+                        f"index={span_index} actual={span['implicit']}"
                     )
             elif collection == "ignore_spans":
                 assert isinstance(span.get("reason"), str) and span["reason"], (
@@ -224,12 +239,9 @@ def _validate_record(record: dict[str, Any], index: int) -> None:
         )
 
     if record["source"] == "cluener2020-dev":
-        expected_difficulty = (
-            "implicit" if any(entity["implicit"] for entity in record["entities"]) else "easy"
-        )
-        assert record["difficulty"] == expected_difficulty, (
-            f"CLUENER difficulty 派生错误: id={record_id} "
-            f"actual={record['difficulty']!r} expected={expected_difficulty!r}"
+        assert record["difficulty"] == "easy", (
+            f"CLUENER difficulty 必须为 easy: id={record_id} "
+            f"actual={record['difficulty']!r}"
         )
 
 
@@ -239,6 +251,7 @@ def collect_statistics(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     lang_counts: Counter[str] = Counter()
     difficulty_counts: Counter[str] = Counter()
     implicit_counts: Counter[str] = Counter()
+    keyword_context_counts: Counter[str] = Counter()
     certainty_counts: Counter[str] = Counter()
     entity_count = ignore_count = decoy_count = 0
 
@@ -252,6 +265,7 @@ def collect_statistics(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
             label_counts[entity["label"]] += 1
             certainty_counts[entity["certainty"]] += 1
             implicit_counts[str(entity["implicit"]).lower()] += 1
+            keyword_context_counts[str(entity["keyword_context"]).lower()] += 1
 
     def ordered(counter: Counter[str]) -> dict[str, int]:
         return {key: counter[key] for key in sorted(counter)}
@@ -268,6 +282,7 @@ def collect_statistics(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "lang": ordered(lang_counts),
         "certainty": ordered(certainty_counts),
         "implicit": ordered(implicit_counts),
+        "keyword_context": ordered(keyword_context_counts),
         "difficulty": ordered(difficulty_counts),
     }
 
@@ -323,6 +338,7 @@ def print_statistics(stats: dict[str, Any], title: str) -> None:
     print(f"按 lang: {stats['lang']}")
     print(f"按 certainty: {stats['certainty']}")
     print(f"按 implicit: {stats['implicit']}")
+    print(f"按 keyword_context: {stats['keyword_context']}")
     print(f"按 difficulty: {stats['difficulty']}")
 
 

@@ -28,9 +28,23 @@ sys.path.insert(0, str(REPO_ROOT / "backend"))
 from app.llm_adapter import RISK_PATTERN  # noqa: E402
 
 try:  # 既支持直接运行脚本，也支持作为 finetune.scripts 模块导入。
-    from .validate_gold import detect_lang, print_statistics, sentence_for_span, validate_file, validate_records
+    from .validate_gold import (
+        detect_lang,
+        detect_legacy_lang,
+        print_statistics,
+        sentence_for_span,
+        validate_file,
+        validate_records,
+    )
 except ImportError:  # pragma: no cover - 直接运行时没有 package 上下文
-    from validate_gold import detect_lang, print_statistics, sentence_for_span, validate_file, validate_records
+    from validate_gold import (
+        detect_lang,
+        detect_legacy_lang,
+        print_statistics,
+        sentence_for_span,
+        validate_file,
+        validate_records,
+    )
 
 DEFAULT_INPUT = REPO_ROOT / "finetune" / "data" / "raw" / "cluener_public" / "dev.json"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "finetune" / "data" / "processed"
@@ -52,6 +66,26 @@ DIRECT_ENTITY_MAP = {
 }
 IGNORE_LABELS = {"position", "game", "book", "movie"}
 KNOWN_RAW_LABELS = set(DIRECT_ENTITY_MAP) | IGNORE_LABELS | {"address"}
+EXPECTED_SPLIT_DISTRIBUTIONS = {
+    "Test-A": {
+        "entities": 1232,
+        "ignore_spans": 616,
+        "label": {"ADDRESS": 25, "LOCATION": 337, "ORG": 597, "PERSON": 273},
+        "certainty": {"high": 895, "medium": 337},
+    },
+    "dev": {
+        "entities": 807,
+        "ignore_spans": 417,
+        "label": {"ADDRESS": 26, "LOCATION": 194, "ORG": 395, "PERSON": 192},
+        "certainty": {"high": 613, "medium": 194},
+    },
+    "Test-A + dev": {
+        "entities": 2039,
+        "ignore_spans": 1033,
+        "label": {"ADDRESS": 51, "LOCATION": 531, "ORG": 992, "PERSON": 465},
+        "certainty": {"high": 1508, "medium": 531},
+    },
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -151,7 +185,7 @@ def _convert_row(row: dict[str, Any], source_index: int) -> tuple[dict[str, Any]
 
                 label, certainty = _entity_mapping(raw_label, surface)
                 sentence = sentence_for_span(text, start, end)
-                implicit = RISK_PATTERN.search(sentence) is None
+                keyword_context = RISK_PATTERN.search(sentence) is not None
                 entities.append(
                     {
                         "start": start,
@@ -159,7 +193,9 @@ def _convert_row(row: dict[str, Any], source_index: int) -> tuple[dict[str, Any]
                         "text": surface,
                         "label": label,
                         "certainty": certainty,
-                        "implicit": implicit,
+                        # CLUENER 是公开 NER 数据，所有实体按定义都是命名实体。
+                        "implicit": False,
+                        "keyword_context": keyword_context,
                     }
                 )
 
@@ -169,23 +205,20 @@ def _convert_row(row: dict[str, Any], source_index: int) -> tuple[dict[str, Any]
     assert lang is not None, (
         f"无法从文本判定 lang: source_index={source_index} text={text!r}"
     )
-    difficulty = "implicit" if any(entity["implicit"] for entity in entities) else "easy"
     record = {
         "id": f"cluener_dev_{source_index:05d}",
         "text": text,
         "lang": lang,
         "source": SOURCE,
         "scenario": SCENARIO,
-        "difficulty": difficulty,
+        "difficulty": "easy",
         "entities": entities,
         "ignore_spans": ignore_spans,
         "decoys": [],
         "user_requirement": None,
     }
-    assert record["difficulty"] == (
-        "implicit" if any(entity["implicit"] for entity in record["entities"]) else "easy"
-    ), (
-        f"difficulty 派生错误: id={record['id']} difficulty={record['difficulty']!r} "
+    assert all(entity["implicit"] is False for entity in record["entities"]), (
+        f"CLUENER implicit 派生错误: id={record['id']} "
         f"implicit={[entity['implicit'] for entity in record['entities']]}"
     )
     return record, raw_counts
@@ -244,6 +277,48 @@ def split_records(
         f"examples={sorted(duplicate_texts)[:3]}"
     )
     return test_records, dev_records
+
+
+def _ordered_counts(values: list[str]) -> dict[str, int]:
+    counts = Counter(values)
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _lang_comparison(records: list[dict[str, Any]]) -> tuple[dict[str, int], dict[str, int]]:
+    old_distribution = _ordered_counts(
+        [detected for record in records if (detected := detect_legacy_lang(record["text"]))]
+    )
+    new_distribution = _ordered_counts([record["lang"] for record in records])
+    recalculated = _ordered_counts(
+        [detected for record in records if (detected := detect_lang(record["text"]))]
+    )
+    assert new_distribution == recalculated, (
+        f"新 lang 派生与落盘值不一致: actual={new_distribution} expected={recalculated}"
+    )
+    assert new_distribution.get("zh-en", 0) <= old_distribution.get("zh-en", 0), (
+        f"新 lang 规则不应增加 zh-en: old={old_distribution} new={new_distribution}"
+    )
+    return old_distribution, new_distribution
+
+
+def _assert_frozen_distribution(stats: dict[str, Any], title: str) -> None:
+    expected = EXPECTED_SPLIT_DISTRIBUTIONS[title]
+    for field in ("entities", "ignore_spans", "label", "certainty"):
+        assert stats[field] == expected[field], (
+            f"派生字段改动影响了冻结分布: split={title} field={field} "
+            f"actual={stats[field]} expected={expected[field]}"
+        )
+    assert stats["implicit"] == {"false": stats["entities"]}, (
+        f"CLUENER implicit 必须全部为 false: split={title} actual={stats['implicit']}"
+    )
+    assert stats["difficulty"] == {"easy": stats["samples"]}, (
+        f"CLUENER difficulty 必须全部为 easy: split={title} actual={stats['difficulty']}"
+    )
+    keyword_total = sum(stats["keyword_context"].values())
+    assert keyword_total == stats["entities"], (
+        f"keyword_context 计数不守恒: split={title} total={keyword_total} "
+        f"entities={stats['entities']}"
+    )
 
 
 def _jsonl_payload(records: list[dict[str, Any]]) -> str:
@@ -412,6 +487,20 @@ def main() -> None:
             f"冻结集 ignore_spans 总数不符: actual={combined_stats['ignore_spans']} "
             f"expected={EXPECTED_IGNORE_SPANS}"
         )
+        for title, stats in (
+            ("Test-A", test_stats),
+            ("dev", dev_stats),
+            ("Test-A + dev", combined_stats),
+        ):
+            _assert_frozen_distribution(stats, title)
+
+    test_old_lang, test_new_lang = _lang_comparison(test_records)
+    dev_old_lang, dev_new_lang = _lang_comparison(dev_records)
+    combined_old_lang, combined_new_lang = _lang_comparison([*test_records, *dev_records])
+    if args.limit is None:
+        assert combined_new_lang.get("zh-en", 0) < combined_old_lang.get("zh-en", 0), (
+            f"新 lang 规则应显著减少 zh-en: old={combined_old_lang} new={combined_new_lang}"
+        )
 
     print(f"原始 CLUENER: 样本={len(records)} span={sum(raw_counts.values())} 按类别={dict(sorted(raw_counts.items()))}")
     print(
@@ -421,6 +510,13 @@ def main() -> None:
     print_statistics(test_stats, "Test-A")
     print_statistics(dev_stats, "dev")
     print_statistics(combined_stats, "Test-A + dev")
+    print("\n[lang 新旧规则对比]")
+    print(f"Test-A 旧规则: {test_old_lang}")
+    print(f"Test-A 新规则: {test_new_lang}")
+    print(f"dev 旧规则: {dev_old_lang}")
+    print(f"dev 新规则: {dev_new_lang}")
+    print(f"Test-A + dev 旧规则: {combined_old_lang}")
+    print(f"Test-A + dev 新规则: {combined_new_lang}")
 
     if args.dry_run:
         print("\ndry-run: 未写数据文件或 manifest")
