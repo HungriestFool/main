@@ -1,0 +1,13 @@
+models:
+  - id: qwen3-max
+    vendor: qwen
+  - id: deepseek-v4-pro
+    vendor: deepseek
+    enable_thinking: false
+  - id: kimi-k2.5
+    vendor: kimi
+
+generation:
+  temperature: 1.0
+  top_p: 0.95
+  max_tokens: 900
