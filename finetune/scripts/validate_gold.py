@@ -2,6 +2,7 @@
 
 用法:
     python finetune/scripts/validate_gold.py --file <jsonl>
+    python finetune/scripts/validate_gold.py --file <targeted-smoke.jsonl> --allow-no-empty-examples
 """
 from __future__ import annotations
 
@@ -46,6 +47,11 @@ LATIN_SEQUENCE_PATTERN = re.compile(r"[A-Za-z]{2,}")
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--file", type=Path, required=True, help="待校验的 gold JSONL")
+    parser.add_argument(
+        "--allow-no-empty-examples",
+        action="store_true",
+        help="定向冒烟子集可没有空 entities/decoys；其余逐条 gold 断言仍全部执行",
+    )
     return parser.parse_args()
 
 
@@ -342,10 +348,19 @@ def print_statistics(stats: dict[str, Any], title: str) -> None:
     print(f"按 difficulty: {stats['difficulty']}")
 
 
-def validate_file(path: Path, *, print_output: bool = True) -> dict[str, Any]:
+def validate_file(
+    path: Path,
+    *,
+    print_output: bool = True,
+    require_empty_examples: bool = True,
+) -> dict[str, Any]:
     resolved = path.resolve()
     records = read_jsonl(resolved)
-    stats = validate_records(records, origin=str(resolved))
+    stats = validate_records(
+        records,
+        origin=str(resolved),
+        require_empty_examples=require_empty_examples,
+    )
     if print_output:
         print_statistics(stats, str(resolved))
         print("gold 校验通过")
@@ -354,7 +369,10 @@ def validate_file(path: Path, *, print_output: bool = True) -> dict[str, Any]:
 
 def main() -> None:
     args = parse_args()
-    validate_file(args.file)
+    validate_file(
+        args.file,
+        require_empty_examples=not args.allow_no_empty_examples,
+    )
 
 
 if __name__ == "__main__":
